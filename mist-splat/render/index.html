@@ -1,0 +1,143 @@
+<!doctype html>
+<!--
+  Offline renderer for SHARP splat sequences. Driven by render_video.py via Playwright:
+  it calls window.renderFrame(url, t) once per frame and saves the returned PNG.
+  Background is pure black so the output is mist-ready (black = no light = no visible fog).
+-->
+<html>
+<head>
+<meta charset="utf-8" />
+<style>html, body { margin: 0; background: #000; overflow: hidden; }</style>
+<script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/",
+      "@sparkjsdev/spark": "https://sparkjs.dev/releases/spark/2.3.1/spark.module.js"
+    }
+  }
+</script>
+</head>
+<body>
+<script type="module">
+  import * as THREE from "three";
+  import { SparkRenderer, SplatMesh } from "@sparkjsdev/spark";
+
+  const q = new URLSearchParams(location.search);
+  const W = Number(q.get("w") ?? 1280);
+  const H = Number(q.get("h") ?? 704);
+  const vfov = Number(q.get("vfov") ?? 38.3);    // degrees, from SHARP's intrinsics
+  const depth = Number(q.get("depth") ?? 5.0);   // median scene depth, the orbit pivot
+  const sway = Number(q.get("sway") ?? 0.06);    // side-to-side travel, fraction of depth
+  const push = Number(q.get("push") ?? 0.08);    // dolly-in over the clip, fraction of depth
+  const loop = q.get("loop") === "1";            // camera returns to its start pose for seamless looping
+  const yaw = Number(q.get("yaw") ?? 0);         // degrees around the subject; + = view from the right
+  const pitch = Number(q.get("pitch") ?? 0);     // degrees up/down; + = view from above
+
+  const renderer = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(1);
+  renderer.setSize(W, H);
+  renderer.setClearColor(0x000000, 1);
+  document.body.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(vfov, W / H, 0.01, 1000);
+
+  // View rig: yaw/pitch swing the whole camera path around the scene pivot, so every
+  // move works the same from any side. Camera positions below are rig-local, with the
+  // pivot at z=0 and the original (source-image) viewpoint at z=depth.
+  const rig = new THREE.Object3D();
+  rig.position.set(0, 0, -depth);
+  rig.rotation.order = "YXZ";
+  rig.rotation.set(THREE.MathUtils.degToRad(-pitch), THREE.MathUtils.degToRad(yaw), 0);
+  rig.add(camera);
+  scene.add(rig);
+  rig.updateMatrixWorld(true);
+  const lookTarget = new THREE.Vector3();
+  const lookLocal = (x, y) => camera.lookAt(rig.localToWorld(lookTarget.set(x, y, 0)));
+
+  const spark = new SparkRenderer({ renderer });
+  scene.add(spark);
+  if (!("sorting" in spark) || !("sortDirty" in spark)) {
+    console.warn("SparkRenderer internals changed; settle detection degrades to a fixed short wait");
+  }
+
+  let mesh = null;
+  let meshUrl = null;
+
+  // Named camera moves. `amount` is how far the camera travels, as a fraction of scene depth.
+  const move = q.get("move") ?? "sway";
+  // Safe defaults per move: SHARP only rebuilt what the image shows, so sideways/vertical
+  // moves reveal holes and smears sooner than push/pull do.
+  const DEFAULT_AMOUNT = { push: 0.15, pull: 0.15, drift: 0.05, orbit: 0.05, rise: 0.03, float: 0.05 };
+  const amount = q.has("amount") ? Number(q.get("amount")) : (DEFAULT_AMOUNT[move] ?? 0.1);
+  const MOVES = {
+    push:  (e, A) => ({ x: 0, y: 0, z: -A * e }),              // slow dolly in
+    pull:  (e, A) => ({ x: 0, y: 0, z: -A * (1 - e) }),        // slow dolly out
+    drift: (e, A) => ({ x: A * (2 * e - 1), y: 0, z: 0 }),     // slide left -> right
+    orbit: (e, A) => ({ x: A * (2 * e - 1), y: 0, z: 0 }),     // arc around the middle (look-at fixed)
+    rise:  (e, A) => ({ x: 0, y: A * (2 * e - 1), z: 0 }),     // crane up
+  };
+
+  function placeCamera(t) {
+    const A = amount * depth;
+    if (move === "float") {
+      // Slow figure-eight that always loops: good default for long ambient shots.
+      camera.position.set(A * Math.sin(2 * Math.PI * t), 0.5 * A * Math.sin(4 * Math.PI * t),
+                          depth - 0.5 * A * (1 - Math.cos(2 * Math.PI * t)) / 2);
+      lookLocal(0, 0);
+      return;
+    }
+    if (MOVES[move]) {
+      // Ease in and out so the move starts and stops gently. With loop, go there and back.
+      const u = loop ? (1 - Math.cos(2 * Math.PI * t)) / 2 : t;
+      const e = u * u * (3 - 2 * u);
+      const p = MOVES[move](e, A);
+      camera.position.set(p.x, p.y, depth + p.z);
+      // Drift slides the view sideways; everything else keeps looking at the scene's middle.
+      lookLocal(move === "drift" ? p.x : 0, move === "drift" ? p.y : 0);
+      return;
+    }
+    // "sway": gentle side-to-side sway plus a slow push-in, looking at the scene's middle depth.
+    if (loop) {
+      // Closed path: position and velocity match at t=0 and t=1, so the clip loops cleanly.
+      const x = sway * depth * Math.sin(2 * Math.PI * t);
+      const z = -push * depth * (1 - Math.cos(2 * Math.PI * t)) / 2;
+      camera.position.set(x, 0, depth + z);
+    } else {
+      const s = Math.sin(Math.PI * (t - 0.5));
+      camera.position.set(sway * depth * s, 0, depth - push * depth * t);
+    }
+    lookLocal(0, 0);
+  }
+
+  const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
+
+  window.renderFrame = async (url, t) => {
+    if (url !== meshUrl) {  // a still held for many frames only loads once
+      const next = new SplatMesh({ url });
+      // SHARP uses OpenCV axes (y down, z forward); flip 180° about X for three.js (y up, z back).
+      next.quaternion.set(1, 0, 0, 0);
+      await next.initialized;
+      scene.add(next);
+      if (mesh) { scene.remove(mesh); mesh.dispose(); }
+      mesh = next;
+      meshUrl = url;
+    }
+    placeCamera(t);
+
+    // Spark sorts splats asynchronously in a worker; keep rendering until the sort settles.
+    let settled = 0;
+    for (let i = 0; i < 240 && settled < 3; i++) {
+      renderer.render(scene, camera);
+      await nextFrame();
+      settled = (i >= 6 && !spark.sorting && !spark.sortDirty) ? settled + 1 : 0;
+    }
+    renderer.render(scene, camera);
+    return renderer.domElement.toDataURL("image/png");
+  };
+
+  window.rendererReady = true;
+</script>
+</body>
+</html>

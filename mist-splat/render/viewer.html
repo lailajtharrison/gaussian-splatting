@@ -1,0 +1,204 @@
+<!doctype html>
+<!--
+  Interactive splat viewer. Launched by view_splats.py, which serves the splat dir and a
+  manifest.json next to this page. The sequence plays like a video while you orbit, pan,
+  and zoom freely; the record button captures exactly what you see to a downloadable
+  video file, and you can keep flying and record again.
+
+  Controls: drag = orbit, right-drag = pan, wheel = zoom, space = play/pause, R = record.
+-->
+<html>
+<head>
+<meta charset="utf-8" />
+<title>mist-splat viewer</title>
+<style>
+  html, body { margin: 0; background: #000; overflow: hidden; height: 100%; }
+  canvas { display: block; }
+  #hud {
+    position: fixed; left: 0; right: 0; bottom: 0; padding: 10px 14px;
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    background: rgba(0, 0, 0, 0.65); color: #ddd;
+    font: 13px/1.4 -apple-system, system-ui, sans-serif;
+  }
+  #hud button {
+    background: #222; color: #ddd; border: 1px solid #444; border-radius: 6px;
+    padding: 5px 12px; font: inherit; cursor: pointer;
+  }
+  #hud button:hover { background: #333; }
+  #rec.on { background: #a11; border-color: #d33; color: #fff; }
+  #scrub { flex: 1; min-width: 120px; accent-color: #888; }
+  #angle { font-variant-numeric: tabular-nums; color: #9ac; }
+  #status { color: #888; }
+</style>
+<script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/",
+      "@sparkjsdev/spark": "https://sparkjs.dev/releases/spark/2.3.1/spark.module.js"
+    }
+  }
+</script>
+</head>
+<body>
+<div id="hud">
+  <button id="play" title="space">Pause</button>
+  <input id="scrub" type="range" min="0" max="0" value="0" step="1" />
+  <span id="frameLabel">0/0</span>
+  <button id="rec" title="R">&#9679; Record</button>
+  <button id="reset">Reset view</button>
+  <span id="angle"></span>
+  <button id="copy" title="copy a matching render_video.py view">Copy --yaw/--pitch</button>
+  <span id="status">loading manifest…</span>
+</div>
+<script type="module">
+  import * as THREE from "three";
+  import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+  import { SparkRenderer, SplatMesh } from "@sparkjsdev/spark";
+
+  const m = await (await fetch("manifest.json")).json();  // files, fps, vfov, depth
+
+  const renderer = new THREE.WebGLRenderer({ antialias: false });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setClearColor(0x000000, 1);
+  document.body.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(m.vfov, window.innerWidth / window.innerHeight, 0.01, 1000);
+  camera.position.set(0, 0, 0);  // the source image's viewpoint
+  const spark = new SparkRenderer({ renderer });
+  scene.add(spark);
+
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.target.set(0, 0, -m.depth);  // pivot on the scene's middle depth
+  controls.enableDamping = true;
+  controls.update();
+  controls.saveState();
+
+  window.addEventListener("resize", () => {
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+  });
+
+  // ---- load splats (playable as soon as the first frame is in) ----
+  const hud = Object.fromEntries(
+    ["play", "scrub", "frameLabel", "rec", "reset", "angle", "copy", "status"]
+      .map((id) => [id, document.getElementById(id)]));
+  const meshes = [];
+  let frame = 0;
+  let current = null;
+
+  function setFrame(i) {
+    if (!meshes.length) return;
+    frame = ((i % meshes.length) + meshes.length) % meshes.length;
+    const next = meshes[frame];
+    if (next !== current) {
+      if (current) scene.remove(current);
+      scene.add(next);
+      current = next;
+    }
+    hud.scrub.value = frame;
+    hud.frameLabel.textContent = `${frame + 1}/${meshes.length}`;
+  }
+
+  (async () => {
+    for (let i = 0; i < m.files.length; i++) {
+      hud.status.textContent = `loading splat ${i + 1}/${m.files.length}…`;
+      const mesh = new SplatMesh({ url: "splats/" + encodeURIComponent(m.files[i]) });
+      // SHARP uses OpenCV axes (y down, z forward); flip 180° about X for three.js.
+      mesh.quaternion.set(1, 0, 0, 0);
+      await mesh.initialized;
+      meshes.push(mesh);
+      hud.scrub.max = meshes.length - 1;
+      if (i === 0) setFrame(0);
+    }
+    hud.status.textContent = `${meshes.length} frame${meshes.length > 1 ? "s" : ""} · drag to orbit, wheel to zoom`;
+    window.viewerReady = true;
+  })();
+
+  // ---- playback ----
+  let playing = true;
+  let acc = 0;
+  hud.play.onclick = () => {
+    playing = !playing;
+    hud.play.textContent = playing ? "Pause" : "Play";
+  };
+  hud.scrub.oninput = () => setFrame(Number(hud.scrub.value));
+
+  // ---- recording: capture the canvas, download on stop, keep flying ----
+  let recorder = null;
+  const MIME = ["video/mp4;codecs=avc1", "video/webm;codecs=vp9", "video/webm"]
+    .find((t) => MediaRecorder.isTypeSupported(t)) ?? "video/webm";
+  hud.rec.onclick = () => {
+    if (recorder) { recorder.stop(); return; }
+    const chunks = [];
+    recorder = new MediaRecorder(renderer.domElement.captureStream(30),
+                                 { mimeType: MIME, videoBitsPerSecond: 20_000_000 });
+    recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    recorder.onstop = () => {
+      const ext = MIME.startsWith("video/mp4") ? "mp4" : "webm";
+      const stamp = new Date().toISOString().replace(/[:T]/g, "-").slice(0, 19);
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob(chunks, { type: MIME }));
+      a.download = `splat-view-${stamp}.${ext}`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+      recorder = null;
+      hud.rec.classList.remove("on");
+      hud.rec.innerHTML = "&#9679; Record";
+    };
+    recorder.start();
+    hud.rec.classList.add("on");
+    hud.rec.innerHTML = "&#9632; Stop + download";
+  };
+
+  window.addEventListener("keydown", (e) => {
+    if (e.target.tagName === "INPUT") return;
+    if (e.code === "Space") { e.preventDefault(); hud.play.onclick(); }
+    if (e.key === "r" || e.key === "R") hud.rec.onclick();
+  });
+
+  // ---- view readout: the matching render_video.py --yaw/--pitch ----
+  const v = new THREE.Vector3();
+  function viewAngles() {
+    v.copy(camera.position).sub(controls.target);
+    const yaw = THREE.MathUtils.radToDeg(Math.atan2(v.x, v.z));
+    const pitch = THREE.MathUtils.radToDeg(Math.atan2(v.y, Math.hypot(v.x, v.z)));
+    return { yaw, pitch, dist: v.length() };
+  }
+  hud.copy.onclick = () => {
+    const a = viewAngles();
+    navigator.clipboard.writeText(`--yaw ${a.yaw.toFixed(1)} --pitch ${a.pitch.toFixed(1)}`);
+    hud.status.textContent = "copied — paste onto a render_video.py command";
+  };
+  hud.reset.onclick = () => controls.reset();
+
+  // Heartbeat so the launcher's server can shut down when this tab closes.
+  setInterval(() => fetch("ping").catch(() => {}), 2000);
+
+  // ---- main loop ----
+  let last = performance.now();
+  let tick = 0;
+  function loop(now) {
+    requestAnimationFrame(loop);
+    const dt = now - last;
+    last = now;
+    if (playing && meshes.length > 1) {
+      acc += dt;
+      const step = 1000 / m.fps;
+      if (acc >= step) { setFrame(frame + Math.floor(acc / step)); acc %= step; }
+    }
+    controls.update();
+    renderer.render(scene, camera);
+    if ((tick++ & 7) === 0) {
+      const a = viewAngles();
+      hud.angle.textContent =
+        `yaw ${a.yaw.toFixed(1)}°  pitch ${a.pitch.toFixed(1)}°  dist ${(a.dist / m.depth).toFixed(2)}×`;
+    }
+  }
+  requestAnimationFrame(loop);
+</script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+mist-output/
+.context/
+__pycache__/
+*.pyc
+.DS_Store
+*.app/
