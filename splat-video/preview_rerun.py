@@ -52,7 +52,7 @@ def main() -> None:
     if not plys:
         raise SystemExit(f"no .ply files in {args.splat_dir}")
 
-    rr.init("mist_splat_preview", spawn=args.spawn)
+    rr.init("splat_preview", spawn=args.spawn)
     if not args.spawn:
         rr.save(args.out)
     rr.log("scene", rr.ViewCoordinates.RDF, static=True)  # OpenCV: right, down, forward

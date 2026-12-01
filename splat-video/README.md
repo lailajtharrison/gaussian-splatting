@@ -1,13 +1,18 @@
-# mist-splat
+# splat-video
 
-Turn a short AI-generated clip (Midjourney, Genie, etc.) into a Gaussian-splat video for
-projection into mist. Every frame becomes its own 3D splat with Apple SHARP, then gets
-re-rendered from a slowly drifting camera on pure black, which adds parallax and depth.
+![A still becomes a 3D Gaussian splat, then the camera pushes in on black so the figure gains depth](docs/hero.gif)
+
+Turn a short AI-generated clip (Midjourney, Genie, etc.) or a single still into a Gaussian-splat
+video with real parallax. Every frame becomes its own 3D splat with Apple SHARP, then gets
+re-rendered from a slowly drifting camera on pure black, so the scene gains depth and the lit
+form floats in the dark. Built for projection and large-format display, where black means no light.
 Everything runs on an Apple Silicon Mac; no CUDA is needed.
+
+**Status:** working prototype, built in 2026. Solo project. Expect rough edges.
 
 > SHARP's model weights are licensed for **non-commercial research only**. Fine for tests
 > and student or academic work; get a different depth model before a paid or commercial show.
-
+> Apache-2.0 alternatives to swap in: Video Depth Anything (Small) and FlashWorld.
 ## Setup (once)
 
 ```sh
@@ -22,16 +27,16 @@ an internet connection.
 ## Quick start (one command)
 
 ```sh
-mist-splat/make_mist_video.sh ~/Downloads/my_midjourney_clip.mp4
+splat-video/make_clip_video.sh ~/Downloads/my_midjourney_clip.mp4
 ```
 
-Videos land in `mist-output/`: `<name>_full.mp4` and `<name>_floating.mp4`, the latter with
+Videos land in `output/`: `<name>_full.mp4` and `<name>_floating.mp4`, the latter with
 the background removed. To change settings, put them in front of the command:
 
 ```sh
-FPS=24 SWAY=0.08 CUT=45 mist-splat/make_mist_video.sh clip.mp4   # smoother, more drift, more cut
-START=2 DURATION=1 mist-splat/make_mist_video.sh clip.mp4        # quick 1-second test
-VIEWS=front,left,high mist-splat/make_mist_video.sh clip.mp4     # one video per camera side
+FPS=24 SWAY=0.08 CUT=45 splat-video/make_clip_video.sh clip.mp4   # smoother, more drift, more cut
+START=2 DURATION=1 splat-video/make_clip_video.sh clip.mp4        # quick 1-second test
+VIEWS=front,left,high splat-video/make_clip_video.sh clip.mp4     # one video per camera side
 ```
 
 ## Stills: slow camera moves (best for long pieces)
@@ -40,11 +45,11 @@ One image becomes one splat (~7 s), and the camera then moves slowly through it 
 as you like. This is far cheaper than video, where every frame needs its own splat.
 
 ```sh
-mist-splat/make_still_video.sh ~/Downloads/art1.png ~/Downloads/art2.png   # or a folder
-MOVE=push LENGTH=45 mist-splat/make_still_video.sh ~/Downloads/midjourney_stills/
+splat-video/make_still_video.sh ~/Downloads/art1.png ~/Downloads/art2.png   # or a folder
+MOVE=push LENGTH=45 splat-video/make_still_video.sh ~/Downloads/midjourney_stills/
 ```
 
-Each image gives `<name>_<move>_full.mp4` and `<name>_<move>_floating.mp4` in `mist-output/`.
+Each image gives `<name>_<move>_full.mp4` and `<name>_<move>_floating.mp4` in `output/`.
 Settings: `MOVE` (default `float`), `LENGTH` seconds (default 30), `FPS` (default 30),
 `AMOUNT`, `LOOP` (default 1), `CUT` (default 55).
 
@@ -74,19 +79,19 @@ the scene's pivot, so you can record the same clip from several sides:
 
 ```sh
 # One video per view, in a single run (writes out_front.mp4, out_left.mp4, out_high.mp4):
-$PY mist-splat/render_video.py $W/splats $W/out.mp4 --loop --view front --view left --view high
+$PY splat-video/render_video.py $W/splats $W/out.mp4 --loop --view front --view left --view high
 
 # Or a custom angle in degrees (+yaw = from the right, +pitch = from above):
-$PY mist-splat/render_video.py $W/splats $W/out.mp4 --yaw 20 --pitch 10
+$PY splat-video/render_video.py $W/splats $W/out.mp4 --yaw 20 --pitch 10
 
 # Through the wrapper:
-VIEWS=front,left,right,high mist-splat/make_mist_video.sh clip.mp4
+VIEWS=front,left,right,high splat-video/make_clip_video.sh clip.mp4
 ```
 
 Presets: `front` (0°), `left`/`right` (±35°), `high` (25° above), `low` (20° below), and
 `back` (180° — expect a hollow shell; it's there for experiments). SHARP rebuilds the
 scene from a single image, so side views show stretching and holes where the image had no
-information; it reads as intentional distortion in mist, but keep angles moderate for
+information; it can read as intentional distortion, but keep angles moderate for
 clean looks. Off-axis views of the *floating* (background-cut) version usually hold up
 best, since the cut removes most of the far geometry that smears.
 
@@ -103,31 +108,31 @@ mkdir -p $W/frames && ffmpeg -i clip.mp4 -vf fps=12 $W/frames/f_%05d.png
 # 2. One splat per frame (~7 s/frame on an M4 Pro, ~66 MB each)
 $SHARP predict -i $W/frames -o $W/splats
 
-# 3. Optional: drop the background so the foreground floats on black (best for mist)
-$PY mist-splat/depth_cut.py $W/splats $W/splats_cut --pct 55
+# 3. Optional: drop the background so the foreground floats on black (foreground floats on black)
+$PY splat-video/depth_cut.py $W/splats $W/splats_cut --pct 55
 
 # 4. Render the MP4 (~0.3 s/frame). --loop closes the camera path for seamless looping;
 #    --depth-from keeps the cut render's camera identical to the full render's.
-$PY mist-splat/render_video.py $W/splats_cut $W/out.mp4 --fps 12 --sway 0.06 --push 0.08 --loop --depth-from $W/splats
+$PY splat-video/render_video.py $W/splats_cut $W/out.mp4 --fps 12 --sway 0.06 --push 0.08 --loop --depth-from $W/splats
 
 # 5. Optional: scrub the 3D splat sequence in Rerun
-$PY mist-splat/preview_rerun.py $W/splats --out $W/preview.rrd --keep 0.15
+$PY splat-video/preview_rerun.py $W/splats --out $W/preview.rrd --keep 0.15
 .context/ml-sharp/.venv/bin/rerun $W/preview.rrd
 ```
 
 ## Fly through it yourself (interactive viewer)
 
-Easiest: double-click **Mist Splat Viewer.app** (in your Applications folder and at the
+Easiest: double-click **Splat Viewer.app** (in your Applications folder and at the
 repo root), pick a run folder (or its `splats` / `splats_cut` subfolder), and the viewer
 opens in your browser. The background server quits on its own when you close the tab.
-If something misbehaves, check `/tmp/mist-viewer.log`; if the app is missing or the repo
-moved, rebuild with `mist-splat/make_app.sh`.
+If something misbehaves, check `/tmp/splat-viewer.log`; if the app is missing or the repo
+moved, rebuild with `splat-video/make_app.sh`.
 
 Or from the terminal:
 
 ```sh
-$PY mist-splat/view_splats.py $W/splats            # opens in your browser
-$PY mist-splat/view_splats.py $W/splats --every 2  # long clips: load every 2nd frame
+$PY splat-video/view_splats.py $W/splats            # opens in your browser
+$PY splat-video/view_splats.py $W/splats --every 2  # long clips: load every 2nd frame
 ```
 
 The sequence plays on loop at full quality while you fly: drag to orbit, right-drag to
@@ -162,11 +167,16 @@ exactly-repeatable output.
 
 - **Shimmer / "boiling":** every frame is an independent SHARP reconstruction, so the
   ~1.2M Gaussians are re-randomized each frame even where the image is static. Some
-  splat shimmer at the output frame rate is inherent to this design; mist diffusion
-  hides most of it, and lower FPS trades shimmer speed for chunkiness.
+  splat shimmer at the output frame rate is inherent to this design; soft or diffuse
+  display surfaces hide most of it, and lower FPS trades shimmer speed for chunkiness.
 - **Depth-scale drift:** SHARP's per-frame depth scale wobbles a few percent. The
   background cut tracks it (`--smooth`), but the full scene can still breathe slightly.
 - **Black level:** the MP4s are tagged bt709 / limited range so black stays black, but
   verify the whole playback chain on the actual projector — one player or cable
   misreading full-vs-limited range turns the black background into a glowing gray
-  wall, which defeats the mist effect entirely.
+  wall, which defeats the floating-on-black effect entirely.
+
+## License
+
+Code in this repo is MIT, see [LICENSE](../LICENSE). SHARP weights are not included and carry
+their own non-commercial license. Spark.js is loaded from its CDN under its own license.

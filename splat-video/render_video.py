@@ -2,7 +2,7 @@
 
 Drives Spark.js (WebGL Gaussian splat renderer) inside Chrome via Playwright:
 one splat .ply per output frame, a slow camera sway + push-in for parallax,
-pure black background for mist projection.
+pure black background.
 
 Usage:
     python render_video.py SPLAT_DIR OUT.mp4 [--fps 12] [--sway 0.06] [--push 0.08]

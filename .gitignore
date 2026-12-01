@@ -1,4 +1,4 @@
-mist-output/
+output/
 .context/
 __pycache__/
 *.pyc

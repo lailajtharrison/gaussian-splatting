@@ -1,8 +1,7 @@
 """Keep only the near part of each SHARP splat so the background falls away to black.
 
-In mist, every lit pixel becomes glowing fog, so a full-frame scene reads as a wall of
-light. Cutting splats beyond a depth (with a soft opacity fade) makes the foreground
-float in the dark instead.
+On a black background a full-frame scene reads as a wall of light. Cutting splats beyond
+a depth (with a soft opacity fade) makes the foreground float in the dark instead.
 
 Usage:
     python depth_cut.py SPLAT_DIR OUT_DIR [--pct 55] [--fade 0.25] [--smooth 9]
